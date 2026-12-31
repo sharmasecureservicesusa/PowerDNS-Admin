@@ -1,5 +1,5 @@
 import os
-basedir = os.path.abspath(os.path.abspath(os.path.dirname(__file__)))
+basedir = os.path.abspath(os.path.dirname(__file__))
 
 ### BASIC APP CONFIG
 SALT = '$2b$12$yLUMTIfl21FKJQpTkRQXCu'
@@ -8,10 +8,19 @@ BIND_ADDRESS = '0.0.0.0'
 PORT = 9191
 HSTS_ENABLED = False
 
-### DATABASE - SQLite
-TEST_DB_LOCATION = '/tmp/testing.sqlite'
-SQLALCHEMY_DATABASE_URI = 'sqlite:///{0}'.format(TEST_DB_LOCATION)
+### DATABASE - MySQL 8.4 (same credentials as docker compose test/dev)
+# Compose overrides the host to `mysql`; CI/local runners use 127.0.0.1.
+SQLALCHEMY_DATABASE_URI = os.getenv(
+    'SQLALCHEMY_DATABASE_URI',
+    'mysql://powerdns_admin:changeme@127.0.0.1/powerdns_admin'
+)
 SQLALCHEMY_TRACK_MODIFICATIONS = False
+SESSION_TYPE = 'sqlalchemy'
+# SeaSurf treats Flask's TESTING flag as "skip CSRF". These tests cover
+# login and registration tokens, so keep validation on. TESTING still lets
+# the published SECRET_KEY and SALT start in this config.
+CSRF_DISABLE = False
+TESTING = True
 
 # SAML Authnetication
 SAML_ENABLED = False

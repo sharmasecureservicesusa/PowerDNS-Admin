@@ -1,6 +1,6 @@
 swagger: '2.0'
 info:
-  version: "0.0.14"
+  version: "0.0.15"
   title: PowerDNS Admin Authoritative HTTP API
   license:
     name: MIT
@@ -18,8 +18,14 @@ securityDefinitions:
     type: apiKey
     in: header
     name: X-API-Key
+    description: |
+      Base64-encoded PowerDNS-Admin API key. The plaintext value is returned
+      only by the API-key creation response.
   basicAuth:
     type: basic
+    description: |
+      PowerDNS-Admin username and password. Authorization is based on these
+      request credentials; an existing browser session does not elevate them.
 
 # Overall TODOS:
 # TODO: Return types are not consistent across documentation
@@ -31,6 +37,7 @@ paths:
       security:
         - APIKeyHeader: []
       summary: List all servers
+      description: Requires an API key with the Administrator role.
       operationId: listServers
       tags:
         - servers
@@ -41,26 +48,38 @@ paths:
             type: array
             items:
               $ref: '#/definitions/Server'
+        '401':
+          description: Missing, invalid, or non-Administrator API key
+          schema:
+            $ref: '#/definitions/Error'
 
   '/sync_domains':
     get:
       security:
         - APIKeyHeader: []
+        - basicAuth: []
       summary: Sync PDNS with PDNSAdmin
+      description: |
+        Synchronizes PowerDNS zones into PowerDNS-Admin. This endpoint accepts
+        either Basic authentication or an API key, but the authenticated
+        credential must have the Administrator or Operator role.
       operationId: synchronizeDomains
       tags:
         - pdnsadmin_zones
       responses:
         '200':
           description: Synchronize PDNS Domains with PDNSAdmin
-        '403':
-          description: Wrong authentication
+        '401':
+          description: Missing or invalid credentials, or insufficient role
+          schema:
+            $ref: '#/definitions/Error'
 
   '/servers/{server_id}':
     get:
       security:
         - APIKeyHeader: []
       summary: List a server
+      description: Requires an API key with the Administrator role.
       operationId: listServer
       tags:
         - servers
@@ -75,6 +94,10 @@ paths:
           description: A server
           schema:
             $ref: '#/definitions/Server'
+        '401':
+          description: Missing, invalid, or non-Administrator API key
+          schema:
+            $ref: '#/definitions/Error'
 
   '/servers/{server_id}/cache/flush':
     put:
@@ -312,7 +335,10 @@ paths:
     get:
       security:
         - APIKeyHeader: []
-      summary: 'Returns the zone in AXFR format.'
+      summary: 'Download the zone as a BIND-compatible file.'
+      description: 'Requires an Administrator or Operator API key, or a User key with zone access when allow_user_export_domain is enabled.'
+      produces:
+        - text/plain
       operationId: axfrExportZone
       tags:
         - zones
@@ -782,6 +808,32 @@ paths:
         '422':
           description: 'Returned when something is wrong with the content of the request. Contains an error message'
 
+  '/servers/{server_id}/health':
+    get:
+      security:
+        - APIKeyHeader: []
+      summary: Perfoms health check
+      operationId: health_check
+      tags:
+        - Monitoring
+      parameters:
+        - name: server_id
+          in: path
+          required: true
+          description: The id of the server to retrieve
+          type: string
+      responses:
+        '200':
+          description: Healthcheck succeeded
+          schema:
+            type: string
+            example: "up"
+        '503':
+          description: Healthcheck failed
+          schema:
+            type: string
+            example: Down/Unknown
+            
   '/pdnsadmin/zones':
     get:
       security:
@@ -797,6 +849,11 @@ paths:
             type: array
             items:
               $ref: '#/definitions/PDNSAdminZones'
+        '401':
+          description: 'Unauthorized'
+          schema:
+            $ref: '#/definitions/Error'
+
     post:
       security:
         - basicAuth: []
@@ -816,6 +873,23 @@ paths:
           description: A zone
           schema:
               $ref: '#/definitions/Zone'
+        '400':
+          description: 'Request is not JSON'
+          schema:
+            $ref: '#/definitions/Error'
+        '401':
+          description: 'Unauthorized'
+          schema:
+            $ref: '#/definitions/Error'
+        '409':
+          description: 'Domain already exists (conflict)'
+          schema:
+            $ref: '#/definitions/Error'
+        '500':
+          description: 'Internal Server Error'
+          schema:
+            $ref: '#/definitions/Error'
+
   '/pdnsadmin/zones/{zone_id}':
     parameters:
       - name: zone_id
@@ -827,6 +901,11 @@ paths:
       security:
         - basicAuth: []
       summary: Deletes this zone, all attached metadata and rrsets.
+      description: |
+        Administrators and Operators may remove zones. An ordinary User may
+        remove only a zone assigned to that user, and only when the
+        allow_user_remove_domain setting is enabled. The
+        allow_user_create_domain setting does not grant removal permission.
       operationId: api_login_delete_zone
       tags:
         - pdnsadmin_zones
@@ -839,11 +918,34 @@ paths:
       responses:
         '204':
           description: 'Returns 204 No Content on success.'
+        '401':
+          description: 'Missing or invalid credentials, or zone removal is disabled for ordinary Users'
+          schema:
+            $ref: '#/definitions/Error'
+        '403':
+          description: 'The ordinary User does not have access to this zone'
+          schema:
+            $ref: '#/definitions/Error'
+        '404':
+          description: 'Not found'
+          schema:
+            $ref: '#/definitions/Error'
+        '500':
+          description: 'Internal Server Error'
+          schema:
+            $ref: '#/definitions/Error'
+
   '/pdnsadmin/apikeys':
     get:
       security:
         - basicAuth: []
-      summary: 'Get all ApiKey on the server, except the actual key'
+      summary: 'Get API key metadata without key material'
+      description: |
+        Administrator and Operator users receive all API key metadata.
+        Ordinary Users receive only User-role keys whose complete domain scope
+        is accessible to them; keys associated with accounts or with any
+        inaccessible domain are omitted. Neither the plaintext key nor its
+        stored verifier is ever returned by this operation.
       operationId: api_get_apikeys
       tags:
         - apikey
@@ -854,15 +956,29 @@ paths:
             type: array
             items:
               $ref: '#/definitions/ApiKey'
+        '401':
+          description: 'Unauthorized'
+          schema:
+            $ref: '#/definitions/Error'
+        '403':
+          description: 'Domain Access Forbidden'
+          schema:
+            $ref: '#/definitions/Error'
         '500':
-          description: 'Internal Server Error, keys could not be retrieved. Contains error message'
+          description: 'Internal Server Error. There was a problem creating the key'
           schema:
             $ref: '#/definitions/Error'
     post:
       security:
         - basicAuth: []
-      summary: 'Add a ApiKey key'
-      description: 'This methods add a new ApiKey. The actual key can be generated by the server or be provided by the client'
+      summary: 'Create an API key'
+      description: |
+        Creates an API key and returns its plaintext key exactly once.
+        Administrators may create keys with any role. Operators may create
+        User or Operator keys, but cannot create Administrator keys. Ordinary
+        Users may create only User keys for domains they can access and cannot
+        associate accounts. Role names must match the stored role spelling
+        exactly.
       operationId: api_generate_apikey
       tags:
         - apikey
@@ -872,20 +988,33 @@ paths:
           required: true
           in: body
           schema:
-            $ref: '#/definitions/ApiKey'
+            $ref: '#/definitions/ApiKeyCreateRequest'
       responses:
         '201':
-          description: Created
+          description: Created. Save plain_key because it will not be returned again.
           schema:
-            $ref: '#/definitions/ApiKey'
-        '422':
-          description: 'Unprocessable Entry, the ApiKey provided has issues.'
+            $ref: '#/definitions/ApiKeyCreated'
+        '400':
+          description: 'Request is not JSON or does not respect required format'
+          schema:
+            $ref: '#/definitions/Error'
+        '401':
+          description: 'Missing or invalid credentials, or the caller cannot grant the requested role'
+          schema:
+            $ref: '#/definitions/Error'
+        '403':
+          description: 'Domain Access Forbidden'
+          schema:
+            $ref: '#/definitions/Error'
+        '404':
+          description: 'Domain or Account Not found'
           schema:
             $ref: '#/definitions/Error'
         '500':
           description: 'Internal Server Error. There was a problem creating the key'
           schema:
             $ref: '#/definitions/Error'
+
   '/pdnsadmin/apikeys/{apikey_id}':
     parameters:
       - name: apikey_id
@@ -896,7 +1025,12 @@ paths:
     get:
       security:
         - basicAuth: []
-      summary: 'Get a specific apikey on the server, hashed'
+      summary: 'Get specific API key metadata without key material'
+      description: |
+        Returns metadata only. Neither the plaintext key nor its stored
+        verifier is returned. For an ordinary User, an inaccessible key ID and
+        a nonexistent key ID both return the same 403 response to prevent ID
+        enumeration.
       operationId: api_get_apikey_by_id
       tags:
         - apikey
@@ -905,26 +1039,39 @@ paths:
           description: OK.
           schema:
             $ref: '#/definitions/ApiKey'
-        '403':
-          description: 'The authenticated user has User role and is not allowed on any of the domains assigned to the key'
-        '404':
-          description: 'Not found. The ApiKey with the specified apikey_id does not exist'
+        '401':
+          description: 'Unauthorized'
           schema:
             $ref: '#/definitions/Error'
-        '500':
-          description: 'Internal Server Error, keys could not be retrieved. Contains error message'
+        '403':
+          description: 'The ordinary User cannot manage the complete scope of this key, or the key ID is not visible to that user'
+          schema:
+            $ref: '#/definitions/Error'
+        '404':
+          description: 'Not found. Returned for a nonexistent key only to Administrator or Operator users'
           schema:
             $ref: '#/definitions/Error'
     delete:
       security:
         - basicAuth: []
       summary: 'Delete the ApiKey with apikey_id'
+      description: |
+        Deletes an API key. Only an Administrator may delete a key that
+        currently has the Administrator role.
       operationId: api_delete_apikey
       tags:
         - apikey
       responses:
         '204':
           description: 'OK, key was deleted'
+        '401':
+          description: 'Missing or invalid credentials, or a non-Administrator attempted to delete an Administrator key'
+          schema:
+            $ref: '#/definitions/Error'
+        '403':
+          description: 'The authenticated user has User role and is not allowed on any of the domains assigned to the key'
+          schema:
+            $ref: '#/definitions/Error'
         '404':
           description: 'Not found. The ApiKey with the specified apikey_id does not exist'
           schema:
@@ -938,9 +1085,14 @@ paths:
         - basicAuth: []
       description: |
         The ApiKey at apikey_id can be changed in multiple ways:
-         * Role, description, domains can be updated
-         * Role can be changed to Administrator only if user has Operator or Administrator privileges
+         * Role, description, accounts and domains can be updated
+         * Only an Administrator can create or grant the Administrator role
+         * Only an Administrator can modify a key that currently has the Administrator role
+         * An Operator can grant the User or Operator role
+         * Role names must match the stored role spelling exactly
          * Domains will be updated only if user has access to them
+         * Accounts can be updated only by a privileged user
+         * With a User role, an ApiKey needs at least one account or one domain
         Only the relevant fields have to be provided in the request body.
       operationId: api_update_apikey
       tags:
@@ -949,22 +1101,33 @@ paths:
         - name: apikey
           description: ApiKey object with the new values
           schema:
-            $ref: '#/definitions/ApiKey'
+            $ref: '#/definitions/ApiKeyRequest'
           in: body
           required: true
       responses:
         '204':
           description: OK. ApiKey is changed.
+        '400':
+          description: 'Request is not JSON'
           schema:
-            $ref: '#/definitions/ApiKey'
+            $ref: '#/definitions/Error'
+        '401':
+          description: 'Missing or invalid credentials, or the caller cannot grant the requested role'
+          schema:
+            $ref: '#/definitions/Error'
+        '403':
+          description: 'Domain Access Forbidden'
+          schema:
+            $ref: '#/definitions/Error'
         '404':
-          description: 'Not found. The TSIGKey with the specified tsigkey_id does not exist'
+          description: 'Not found (ApiKey, Domain or Account)'
           schema:
             $ref: '#/definitions/Error'
         '500':
           description: 'Internal Server Error. Contains error message'
           schema:
             $ref: '#/definitions/Error'
+
   '/pdnsadmin/users':
     get:
       security:
@@ -980,6 +1143,10 @@ paths:
             type: array
             items:
               $ref: '#/definitions/User'
+        '401':
+          description: 'Unauthorized'
+          schema:
+            $ref: '#/definitions/Error'
         '500':
           description: Internal Server Error, users could not be retrieved. Contains error message
           schema:
@@ -1022,10 +1189,10 @@ paths:
                 description: Email address if user (must be unique)
               otp_secret:
                 type: string
-                description: OTP secret
+                description: OTP secret (base32; new values must decode to at least 112 bits)
               confirmed:
-                type: string
-                description: Confirmed status
+                type: boolean
+                description: Confirmed status. Legacy integer and string values 0 and 1 are accepted.
               role_name:
                 type: string
                 description: Name of role to be assigned to user (default 'User')
@@ -1038,7 +1205,11 @@ paths:
           schema:
             $ref: '#/definitions/User'
         '400':
-          description: Unprocessable Entry, the User data provided has issues
+          description: 'Request is not JSON'
+          schema:
+            $ref: '#/definitions/Error'
+        '401':
+          description: 'Unauthorized'
           schema:
             $ref: '#/definitions/Error'
         '409':
@@ -1049,6 +1220,7 @@ paths:
           description: Internal Server Error. There was a problem creating the user
           schema:
             $ref: '#/definitions/Error'
+
   '/pdnsadmin/users/{username}':
     parameters:
       - name: username
@@ -1068,6 +1240,10 @@ paths:
           description: Retrieve a specific User
           schema:
             $ref: '#/definitions/UserDetailed'
+        '401':
+          description: 'Unauthorized'
+          schema:
+            $ref: '#/definitions/Error'
         '404':
           description: Not found. The User with the specified username does not exist
           schema:
@@ -1076,6 +1252,7 @@ paths:
           description: Internal Server Error, user could not be retrieved. Contains error message
           schema:
             $ref: '#/definitions/Error'
+
   '/pdnsadmin/users/{user_id}':
     parameters:
       - name: user_id
@@ -1087,6 +1264,7 @@ paths:
       security:
         - basicAuth: []
       summary: Modify a specific User on the server with supplied parameters
+      description: When users modify their own account, password and plain_text_password require credentials authenticated by the local database for the same request. LDAP-authenticated users cannot create or change a local password through this endpoint.
       operationId: api_update_user
       tags:
         - user
@@ -1116,10 +1294,10 @@ paths:
                 description: Email address if user (must be unique)
               otp_secret:
                 type: string
-                description: OTP secret
+                description: OTP secret (base32; new values must decode to at least 112 bits)
               confirmed:
-                type: string
-                description: Confirmed status
+                type: boolean
+                description: Confirmed status. Legacy integer and string values 0 and 1 are accepted.
               role_name:
                 type: string
                 description: Name of role to be assigned to user (default 'User')
@@ -1129,8 +1307,20 @@ paths:
       responses:
         '204':
           description: OK. User is modified (empty response body)
+        '400':
+          description: 'Request is not JSON'
+          schema:
+            $ref: '#/definitions/Error'
+        '401':
+          description: 'Unauthorized'
+          schema:
+            $ref: '#/definitions/Error'
         '404':
           description: Not found. The User with the specified user_id does not exist
+          schema:
+            $ref: '#/definitions/Error'
+        '409':
+          description: Duplicate (Email already assigned to another user)
           schema:
             $ref: '#/definitions/Error'
         '500':
@@ -1147,6 +1337,10 @@ paths:
       responses:
         '204':
           description: OK. User is deleted (empty response body)
+        '401':
+          description: 'Unauthorized'
+          schema:
+            $ref: '#/definitions/Error'
         '404':
           description: Not found. The User with the specified user_id does not exist
           schema:
@@ -1155,6 +1349,7 @@ paths:
           description: Internal Server Error. Contains error message
           schema:
             $ref: '#/definitions/Error'
+
   '/pdnsadmin/accounts':
     get:
       security:
@@ -1170,8 +1365,8 @@ paths:
             type: array
             items:
               $ref: '#/definitions/Account'
-        '500':
-          description: Internal Server Error, accounts could not be retrieved. Contains error message
+        '401':
+          description: 'Unauthorized'
           schema:
             $ref: '#/definitions/Error'
     post:
@@ -1207,7 +1402,11 @@ paths:
           schema:
             $ref: '#/definitions/Account'
         '400':
-          description: Unprocessable Entry, the Account data provided has issues.
+          description: 'Request is not JSON'
+          schema:
+            $ref: '#/definitions/Error'
+        '401':
+          description: 'Unauthorized'
           schema:
             $ref: '#/definitions/Error'
         '409':
@@ -1218,6 +1417,7 @@ paths:
           description: Internal Server Error. There was a problem creating the account
           schema:
             $ref: '#/definitions/Error'
+
   '/pdnsadmin/accounts/{account_name}':
     parameters:
       - name: account_name
@@ -1237,14 +1437,15 @@ paths:
           description: Retrieve a specific account
           schema:
             $ref: '#/definitions/Account'
+        '401':
+          description: 'Unauthorized'
+          schema:
+            $ref: '#/definitions/Error'
         '404':
           description: Not found. The Account with the specified name does not exist
           schema:
             $ref: '#/definitions/Error'
-        '500':
-          description: Internal Server Error, account could not be retrieved. Contains error message
-          schema:
-            $ref: '#/definitions/Error'
+
   '/pdnsadmin/accounts/{account_id}':
     parameters:
       - name: account_id
@@ -1281,6 +1482,14 @@ paths:
       responses:
         '204':
           description: OK. Account is modified (empty response body)
+        '400':
+          description: 'Request is not JSON'
+          schema:
+            $ref: '#/definitions/Error'
+        '401':
+          description: 'Unauthorized'
+          schema:
+            $ref: '#/definitions/Error'
         '404':
           description: Not found. The Account with the specified account_id does not exist
           schema:
@@ -1299,6 +1508,10 @@ paths:
       responses:
         '204':
           description: OK. Account is deleted (empty response body)
+        '401':
+          description: 'Unauthorized'
+          schema:
+            $ref: '#/definitions/Error'
         '404':
           description: Not found. The Account with the specified account_id does not exist
           schema:
@@ -1307,6 +1520,7 @@ paths:
           description: Internal Server Error. Contains error message
           schema:
             $ref: '#/definitions/Error'
+
   '/pdnsadmin/accounts/{account_id}/users':
     parameters:
       - name: account_id
@@ -1329,14 +1543,46 @@ paths:
             type: array
             items:
               $ref: '#/definitions/User'
+        '401':
+          description: 'Unauthorized'
+          schema:
+            $ref: '#/definitions/Error'
         '404':
           description: Not found. The Account with the specified account_id does not exist
           schema:
             $ref: '#/definitions/Error'
-        '500':
-          description: Internal Server Error, accounts could not be retrieved. Contains error message
+
+  '/pdnsadmin/accounts/users/{account_id}':
+    parameters:
+      - name: account_id
+        type: integer
+        in: path
+        required: true
+        description: The id of the account to list users linked to account
+    get:
+      security:
+        - basicAuth: []
+      summary: List users linked to a specific account
+      operationId: api_list_users_account
+      tags:
+        - account
+        - user
+      responses:
+        '200':
+          description: List of Summarized User objects
+          schema:
+            type: array
+            items:
+              $ref: '#/definitions/User'
+        '401':
+          description: 'Unauthorized'
           schema:
             $ref: '#/definitions/Error'
+        '404':
+          description: Not found. The Account with the specified account_id does not exist
+          schema:
+            $ref: '#/definitions/Error'
+
   '/pdnsadmin/accounts/{account_id}/users/{user_id}':
     parameters:
       - name: account_id
@@ -1360,6 +1606,14 @@ paths:
       responses:
         '204':
           description: OK. User is linked (empty response body)
+        '400':
+          description: 'Request is not JSON'
+          schema:
+            $ref: '#/definitions/Error'
+        '401':
+          description: 'Unauthorized'
+          schema:
+            $ref: '#/definitions/Error'
         '404':
           description: Not found. The Account or User with the specified id does not exist
           schema:
@@ -1379,6 +1633,73 @@ paths:
       responses:
         '204':
           description: OK. User is unlinked (empty response body)
+        '401':
+          description: 'Unauthorized'
+          schema:
+            $ref: '#/definitions/Error'
+        '404':
+          description: Not found. The Account or User with the specified id does not exist or user was not linked to account
+          schema:
+            $ref: '#/definitions/Error'
+        '500':
+          description: Internal Server Error. Contains error message
+          schema:
+            $ref: '#/definitions/Error'
+
+  '/pdnsadmin/accounts/users/{account_id}/{user_id}':
+    parameters:
+      - name: account_id
+        type: integer
+        in: path
+        required: true
+        description: The id of the account to link/unlink users to account
+      - name: user_id
+        type: integer
+        in: path
+        required: true
+        description: The id of the user to (un)link to/from account
+    put:
+      security:
+        - basicAuth: []
+      summary: Link user to account
+      operationId: api_add_user_account
+      tags:
+        - account
+        - user
+      responses:
+        '204':
+          description: OK. User is linked (empty response body)
+        '400':
+          description: 'Request is not JSON'
+          schema:
+            $ref: '#/definitions/Error'
+        '401':
+          description: 'Unauthorized'
+          schema:
+            $ref: '#/definitions/Error'
+        '404':
+          description: Not found. The Account or User with the specified id does not exist
+          schema:
+            $ref: '#/definitions/Error'
+        '500':
+          description: Internal Server Error. Contains error message
+          schema:
+            $ref: '#/definitions/Error'
+    delete:
+      security:
+        - basicAuth: []
+      summary: Unlink user from account
+      operationId: api_remove_user_account
+      tags:
+        - account
+        - user
+      responses:
+        '204':
+          description: OK. User is unlinked (empty response body)
+        '401':
+          description: 'Unauthorized'
+          schema:
+            $ref: '#/definitions/Error'
         '404':
           description: Not found. The Account or User with the specified id does not exist or user was not linked to account
           schema:
@@ -1598,8 +1919,9 @@ definitions:
 
   PDNSAdminZones:
     title: PDNSAdminZones
-    description: A ApiKey that can be used to manage domains through API
+    description: 'A list of domains'
     type: array
+    x-omitempty: false
     items:
       properties:
         id:
@@ -1624,23 +1946,101 @@ definitions:
 
   ApiKey:
     title: ApiKey
-    description: A ApiKey that can be used to manage domains through API
+    type: object
+    description: |
+      Public metadata for an API key. This representation never contains the
+      plaintext key or the stored key verifier.
     properties:
       id:
         type: integer
         description: 'The ID for this key, used in the ApiKey URL endpoint.'
         readOnly: true
-      plain_key:
-        type: string
-        description: 'ApiKey key is return in plain text only at first POST'
-      key:
-        type: string
-        description: 'not used on POST, POSTing to server generates the key material'
       domains:
         $ref: '#/definitions/PDNSAdminZones'
-        description: 'domains to which this apikey has access'
+        description: 'Domains to which this API key has access'
       role:
         $ref: '#/definitions/PDNSAdminRole'
+      description:
+        type: string
+        description: 'User-defined description'
+      accounts:
+        type: array
+        description: 'Accounts bound to this API key'
+        items:
+          $ref: '#/definitions/AccountSummary'
+
+  ApiKeyRequest:
+    title: ApiKeyRequest
+    type: object
+    description: |
+      Fields accepted when creating or updating an API key. The recommended
+      role representation is its name. Operators cannot request the
+      Administrator role.
+    properties:
+      role:
+        type: string
+        enum:
+          - Administrator
+          - Operator
+          - User
+        description: |
+          Requested role. Only an Administrator may grant Administrator.
+          Operators may grant Operator or User; ordinary Users may grant only
+          User.
+      domains:
+        type: array
+        description: Domain names assigned to a User-role API key
+        items:
+          type: string
+      description:
+        type: string
+        description: User-defined description
+      accounts:
+        type: array
+        description: |
+          Account names assigned to a User-role API key. Ordinary Users cannot
+          assign accounts.
+        items:
+          type: string
+
+  ApiKeyCreateRequest:
+    title: ApiKeyCreateRequest
+    allOf:
+      - $ref: '#/definitions/ApiKeyRequest'
+      - type: object
+        properties:
+          role:
+            type: string
+            enum:
+              - Administrator
+              - Operator
+              - User
+        required:
+          - role
+
+  ApiKeyCreated:
+    title: ApiKeyCreated
+    description: |
+      API key creation response. plain_key is returned only in this response
+      and must be stored securely by the caller.
+    allOf:
+      - $ref: '#/definitions/ApiKey'
+      - type: object
+        properties:
+          plain_key:
+            type: string
+            description: Base64-encoded plaintext API key, returned exactly once
+        required:
+          - plain_key
+
+  ApiKeySummary:
+    title: ApiKeySummary
+    description: Summary of an ApiKey
+    properties:
+      id:
+        type: integer
+        description: 'The ID for this key, used in the ApiKey URL endpoint.'
+        readOnly: true
       description:
         type: string
         description: 'Some user defined description'
@@ -1677,6 +2077,10 @@ definitions:
         type: string
         description: OTP secret
         readOnly: false
+      otp_secret_is_legacy:
+        type: boolean
+        description: Whether the enrolled TOTP secret is below the current recommended bit length
+        readOnly: true
       confirmed:
         type: boolean
         description: The confirmed status
@@ -1716,6 +2120,10 @@ definitions:
         type: string
         description: OTP secret
         readOnly: false
+      otp_secret_is_legacy:
+        type: boolean
+        description: Whether the enrolled TOTP secret is below the current recommended bit length
+        readOnly: true
       confirmed:
         type: boolean
         description: The confirmed status
@@ -1751,6 +2159,12 @@ definitions:
         type: string
         description: The email address of the contact for this account
         readOnly: false
+      apikeys:
+        type: array
+        description: A list of API Keys bound to this account
+        readOnly: true
+        items:
+          $ref: '#/definitions/ApiKeySummary'
 
   AccountSummary:
     title: AccountSummry
@@ -1764,6 +2178,9 @@ definitions:
         type: string
         description: The name for this account (unique, immutable)
         readOnly: false
+      domains:
+        description: The list of domains owned by this account
+        $ref: '#/definitions/PDNSAdminZones'
 
   ConfigSetting:
     title: ConfigSetting
@@ -1972,18 +2389,14 @@ definitions:
 
   Error:
     title: Error
-    description: 'Returned when the server encounters an error. Either in client input or internally'
+    type: object
+    description: 'JSON error response returned by PowerDNS-Admin API routes'
     properties:
-      error:
+      msg:
         type: string
-        description: 'A human readable error message'
-      errors:
-        type: array
-        items:
-          type: string
-        description: 'Optional array of multiple errors encountered during processing'
+        description: 'A human-readable error message'
     required:
-      - error
+      - msg
 
   CacheFlushResult:
     title: CacheFlushResult
